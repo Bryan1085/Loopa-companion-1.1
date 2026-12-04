@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-loopa-canvas: #0b0d0c;
+  --color-loopa-bar: #101312;
+  --color-loopa-surface: #151917;
+  --color-loopa-raised: #1b201e;
+  --color-loopa-hover: #212825;
+  --color-loopa-border: #262d2a;
+  --color-loopa-border-strong: #353f3b;
+
+  --color-loopa-text: #e6ece8;
+  --color-loopa-muted: #93a198;
+  --color-loopa-subtle: #66736b;
+
+  --color-loopa-accent: #22c55e;
+  --color-loopa-accent-bright: #4ade80;
+  --color-loopa-accent-dim: #16a34a;
+
+  --color-axis-x: #ef4444;
+  --color-axis-y: #22c55e;
+  --color-axis-z: #3b82f6;
+}
+
+:root {
+  color-scheme: dark;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  background-color: #0b0d0c;
+  color: #e6ece8;
+  font-family: var(--font-sans);
+  letter-spacing: 0.008em;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Precision compact scrollbars matching LOOPA dark surfaces */
+.loopa-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2b3330 transparent;
+}
+
+.loopa-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.loopa-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.loopa-scroll::-webkit-scrollbar-thumb {
+  background-color: #2b3330;
+  border-radius: 3px;
+}
+
+.loopa-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #3d4843;
+}
+
+/* Precision range slider reset */
+input[type="range"].loopa-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].loopa-range:focus-visible {
+  outline: none;
+}
+
+input[type="range"].loopa-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+input[type="range"].loopa-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  margin-top: -6px;
+  border-radius: 4px;
+  background: #e6ece8;
+  border: 2px solid #22c55e;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].loopa-range:active::-webkit-slider-thumb {
+  transform: scale(1.14);
+  background: #22c55e;
+}
+
+input[type="range"].loopa-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+input[type="range"].loopa-range::-moz-range-thumb {
+  height: 16px;
+  width: 16px;
+  border-radius: 4px;
+  background: #e6ece8;
+  border: 2px solid #22c55e;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+/* Remove number spinners on direct precision inputs */
+input[type="number"].loopa-num::-webkit-outer-spin-button,
+input[type="number"].loopa-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"].loopa-num {
+  -moz-appearance: textfield;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

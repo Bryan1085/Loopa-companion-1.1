@@ -1,0 +1,6 @@
+{
+  "name": "LOOPA Companion",
+  "description": "Extensión de control remoto y pantalla secundaria adaptable para LOOPA Suite con paneles táctiles configurables y modo demostración.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

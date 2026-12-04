@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0B0D0C"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#262D2A" stroke-width="6"/>
+  <!-- Outer geometric precision ring (LOOPA mark) -->
+  <path
+    d="M170 156H284C346.96 156 398 207.04 398 270C398 332.96 346.96 384 284 384H198"
+    stroke="#22C55E"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Inner companion L-node frame -->
+  <path
+    d="M156 128V316C156 341.4 176.6 362 202 362H292"
+    stroke="#E6ECE8"
+    stroke-width="28"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Companion secondary link node -->
+  <circle cx="284" cy="256" r="34" fill="#22C55E"/>
+  <circle cx="284" cy="256" r="14" fill="#0B0D0C"/>
+</svg>
