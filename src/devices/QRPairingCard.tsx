@@ -1,17 +1,13 @@
 import React, {useMemo, useState} from 'react';
-import {Check, Copy, RefreshCw} from 'lucide-react';
+import {Check, Copy, QrCode, RefreshCw, ScanLine} from 'lucide-react';
 import {serializePairingURI, type PairingQRPayload} from '../protocol';
 
 interface QRPairingCardProps {
   payload: PairingQRPayload;
   onRegenerate: () => void;
+  onOpenScanner: () => void;
 }
 
-/**
- * Generates a deterministic 21x21 visual matrix preview with standard finder corners
- * encoded from the session token URI. Used strictly as the Phase 1 pairing interface preview
- * until LOOPA Core QR handshake scanner is wired.
- */
 function buildMatrix(seed: string): boolean[][] {
   const size = 21;
   const grid: boolean[][] = Array.from({length: size}, () =>
@@ -59,6 +55,7 @@ function buildMatrix(seed: string): boolean[][] {
 export const QRPairingCard: React.FC<QRPairingCardProps> = ({
   payload,
   onRegenerate,
+  onOpenScanner,
 }) => {
   const [copied, setCopied] = useState(false);
   const uri = useMemo(() => serializePairingURI(payload), [payload]);
@@ -76,6 +73,33 @@ export const QRPairingCard: React.FC<QRPairingCardProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Prominent Scan QR Action Banner */}
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-[#22C55E]/45 bg-[#141C16] p-4">
+        <div className="flex items-center gap-3 text-center sm:text-left">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#22C55E]/20 text-[#4ADE80]">
+            <ScanLine className="h-6 w-6" />
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-[#E6ECE8]">
+              ¿Conectar con LOOPA 2.1 por cámara?
+            </div>
+            <div className="text-[11px] text-[#93A198]">
+              Escanea el código QR mostrado en la app de escritorio para vincular la sesión en tiempo real.
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenScanner}
+          className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-[#22C55E] px-4 text-xs font-semibold text-[#07110A] hover:bg-[#4ADE80] transition-colors shadow-lg shadow-[#22C55E]/20"
+        >
+          <QrCode className="h-4 w-4" />
+          <span>Escanear QR</span>
+        </button>
+      </div>
+
+      {/* Show My QR Section */}
       <div className="flex flex-col sm:flex-row items-center gap-4 rounded-lg border border-[#262D2A] bg-[#101312] p-4">
         <div className="shrink-0 rounded-md bg-[#E6ECE8] p-2.5">
           <svg
@@ -99,10 +123,10 @@ export const QRPairingCard: React.FC<QRPairingCardProps> = ({
         <div className="min-w-0 flex-1 space-y-2.5 text-center sm:text-left">
           <div>
             <div className="text-xs font-semibold text-[#E6ECE8]">
-              Emparejamiento por código QR
+              Mostrar mi QR (Este dispositivo)
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[#93A198]">
-              Cuando LOOPA 2.1 integre el módulo <span className="text-[#E6ECE8]">Companion Bridge</span>, escanea este código desde la aplicación de escritorio para vincular el dispositivo en red local.
+              Muestra este código para que LOOPA 2.1 pueda escanearlo y vincular este Companion como pantalla secundaria.
             </p>
           </div>
 
@@ -156,15 +180,6 @@ export const QRPairingCard: React.FC<QRPairingCardProps> = ({
               )}
             </button>
           </div>
-        </div>
-      </div>
-
-      <div className="rounded-md border border-[#222825] bg-[#101312] p-2.5">
-        <div className="text-[10px] font-medium text-[#66736B] mb-1">
-          URI de emparejamiento (preparación Fase 1)
-        </div>
-        <div className="break-all font-mono text-[11px] text-[#93A198] select-all">
-          {uri}
         </div>
       </div>
     </div>

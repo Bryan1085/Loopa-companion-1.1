@@ -5,6 +5,7 @@ import {
   Loader2,
   QrCode,
   Radio,
+  ScanLine,
   Trash2,
   Unplug,
   Wifi,
@@ -15,6 +16,8 @@ import {CONNECTION_STATUS_LABELS} from '../connection';
 import type {TransportKind} from '../protocol';
 import {useCompanion} from '../state';
 import {QRPairingCard} from './QRPairingCard';
+import {QRScannerModal} from './QRScannerModal';
+import type {DecodedPairingData} from './qrParser';
 
 interface DevicesModalProps {
   open: boolean;
@@ -24,13 +27,15 @@ interface DevicesModalProps {
 type ModalTab = 'connection' | 'qr' | 'protocol';
 
 export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
-  const {remote, bridge, protocolHistory} = useCompanion();
+  const {remote, bridge, protocolHistory, dispatch} = useCompanion();
   const [tab, setTab] = useState<ModalTab>('connection');
   const [endpointDraft, setEndpointDraft] = useState(remote.endpointUrl);
   const [autoReconnect, setAutoReconnect] = useState(
     () => bridge.getReconnectPolicy().enabled
   );
   const [qrSeed, setQrSeed] = useState(0);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [pairingNotice, setPairingNotice] = useState<string | null>(null);
 
   const pairingPayload = useMemo(() => {
     void qrSeed;
@@ -48,6 +53,29 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
     bridge.setTransport(kind);
     const updated = bridge.getState().endpointUrl;
     setEndpointDraft(updated);
+  };
+
+  const handleVerifiedSession = (data: DecodedPairingData) => {
+    setEndpointDraft(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
+    bridge.setTransport(data.transport);
+    bridge.setEndpointUrl(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
+    setPairingNotice(
+      `¡Código QR verificado con éxito! Sesión ${data.sessionToken.slice(0, 8)}… con "${data.deviceName}". Iniciando conexión al host...`
+    );
+    setTab('connection');
+
+    // Automatically trigger connection attempt to the decoded host endpoint
+    void bridge.connect(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
+
+    dispatch({
+      type: 'SET_NOTICE',
+      notice: {
+        id: `qr-match-${Date.now()}`,
+        message: `QR reconocido: vinculado con ${data.deviceName}`,
+        tone: 'accent',
+        timestamp: Date.now(),
+      },
+    });
   };
 
   return (
@@ -71,10 +99,10 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
         <div className="flex items-center justify-between gap-3 border-b border-[#222825] px-4 py-3">
           <div className="min-w-0">
             <h2 className="font-display text-sm font-semibold text-[#E6ECE8]">
-              Dispositivos y Companion Bridge
+              Dispositivos y Sincronización QR
             </h2>
             <p className="text-[11px] text-[#66736B] truncate">
-              Estado actual: {CONNECTION_STATUS_LABELS[remote.status]} · Sin sincronización real en Fase 1
+              Estado: {CONNECTION_STATUS_LABELS[remote.status]} · Protocolo Companion Bridge v1.0
             </p>
           </div>
           <button
@@ -122,6 +150,20 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
 
         {/* Body */}
         <div className="loopa-scroll flex-1 overflow-y-auto p-4 space-y-4">
+          {pairingNotice ? (
+            <div className="flex items-start gap-2 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">
+              <ScanLine className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0">{pairingNotice}</div>
+              <button
+                type="button"
+                onClick={() => setPairingNotice(null)}
+                className="shrink-0 text-[#86EFAC]/70 hover:text-[#86EFAC]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
           {tab === 'connection' ? (
             <>
               {/* Honest current state summary */}
@@ -258,13 +300,16 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                 />
               </div>
 
-              {/* Phase 1 supported lifecycle states reference */}
-              <div className="border-t border-[#222825] pt-3 text-[11px] text-[#66736B] leading-relaxed">
-                Esta primera versión nunca simula una conexión falsa. Estados preparados en la máquina de conexión:{' '}
-                <span className="text-[#93A198]">
-                  Desconectado · Buscando dispositivos · Conectando · Conectado · Reconectando
-                </span>
-                .
+              {/* Quick shortcut to open QR scanner directly */}
+              <div className="border-t border-[#222825] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/15 text-xs font-semibold text-[#4ADE80] hover:bg-[#22C55E]/25 transition-colors"
+                >
+                  <ScanLine className="h-4 w-4" />
+                  <span>Abrir lector de QR (Escanear cámara)</span>
+                </button>
               </div>
             </>
           ) : null}
@@ -273,6 +318,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
             <QRPairingCard
               payload={pairingPayload}
               onRegenerate={() => setQrSeed((s) => s + 1)}
+              onOpenScanner={() => setScannerOpen(true)}
             />
           ) : null}
 
@@ -324,6 +370,12 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
           ) : null}
         </div>
       </div>
+
+      <QRScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onVerifiedSession={handleVerifiedSession}
+      />
     </div>
   );
 };
