@@ -1,6 +1,10 @@
 import React, {useMemo, useState} from 'react';
 import {Check, Copy, QrCode, RefreshCw, ScanLine} from 'lucide-react';
-import {serializePairingURI, type PairingQRPayload} from '../protocol';
+import {
+  maskSecretToken,
+  serializePairingURI,
+  type PairingQRPayload,
+} from '../protocol';
 
 interface QRPairingCardProps {
   payload: PairingQRPayload;
@@ -132,21 +136,23 @@ export const QRPairingCard: React.FC<QRPairingCardProps> = ({
 
           <dl className="grid grid-cols-2 gap-2 text-[11px]">
             <div>
-              <dt className="text-[#66736B]">Transporte</dt>
-              <dd className="font-mono text-[#D6DFDA] uppercase">{payload.transport}</dd>
+              <dt className="text-[#66736B]">Sesión</dt>
+              <dd className="font-mono text-[#D6DFDA] truncate">{payload.sessionId}</dd>
             </div>
             <div>
               <dt className="text-[#66736B]">Protocolo</dt>
-              <dd className="font-mono text-[#D6DFDA]">v{payload.version}</dd>
+              <dd className="font-mono text-[#D6DFDA]">
+                v{payload.version} · {payload.transport.toUpperCase()}
+              </dd>
             </div>
             <div>
               <dt className="text-[#66736B]">Token temporal</dt>
               <dd className="font-mono text-[#4ADE80] truncate">
-                {payload.sessionToken.slice(0, 12)}…
+                {maskSecretToken(payload.sessionToken)}
               </dd>
             </div>
             <div>
-              <dt className="text-[#66736B]">Host objetivo</dt>
+              <dt className="text-[#66736B]">Host configurado</dt>
               <dd className="font-mono text-[#D6DFDA] truncate">
                 {payload.host}:{payload.port}
               </dd>

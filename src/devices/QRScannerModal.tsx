@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Activity,
   AlertCircle,
   Camera,
   CheckCircle2,
@@ -9,12 +10,19 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import {parseAndValidateQRString, type DecodedPairingData} from './qrParser';
+import {maskSecretToken} from '../protocol';
+import {
+  parseAndValidateQRString,
+  type DecodedPairingData,
+  type QRDiagnosticReport,
+} from './qrParser';
 
 interface QRScannerModalProps {
   open: boolean;
   onClose: () => void;
   onVerifiedSession: (data: DecodedPairingData) => void;
+  onScanAttempt?: (report: QRDiagnosticReport, data: DecodedPairingData | null) => void;
+  onOpenDiagnostics?: () => void;
 }
 
 type ScanStatus =
@@ -28,14 +36,23 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   open,
   onClose,
   onVerifiedSession,
+  onScanAttempt,
+  onOpenDiagnostics,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animFrameRef = useRef<number | null>(null);
+  const pausedRef = useRef(false);
+  const lastRejectedRef = useRef<{raw: string; until: number} | null>(null);
+  const onScanAttemptRef = useRef(onScanAttempt);
+  onScanAttemptRef.current = onScanAttempt;
 
   const [status, setStatus] = useState<ScanStatus>('requesting-permission');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState(false);
+  const [lastReport, setLastReport] = useState<QRDiagnosticReport | null>(null);
+  const [lastRawFailed, setLastRawFailed] = useState<string | null>(null);
   const [torchOn, setTorchOn] = useState(false);
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [manualInput, setManualInput] = useState('');
@@ -59,13 +76,23 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   const handleDetectedString = useCallback(
     (rawText: string) => {
+      pausedRef.current = true;
       setStatus('validating');
+      setCameraError(false);
+
       const result = parseAndValidateQRString(rawText);
+      setLastReport(result.report);
+
       if (!result.valid) {
+        onScanAttemptRef.current?.(result.report, null);
+        setLastRawFailed(rawText);
         setStatus('error');
         setErrorMessage(result.error);
         return;
       }
+
+      onScanAttemptRef.current?.(result.report, result.data);
+      setLastRawFailed(null);
       setPendingData(result.data);
       setStatus('confirmed');
       stopCamera();
@@ -73,7 +100,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     [stopCamera]
   );
 
-  // Initialize rear camera stream and frame scanner loop
+  // Initialize rear camera stream and keep frame scanner loop alive across retries
   useEffect(() => {
     if (!open) {
       stopCamera();
@@ -81,15 +108,22 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     }
 
     let active = true;
+    pausedRef.current = false;
+    lastRejectedRef.current = null;
     setStatus('requesting-permission');
     setErrorMessage(null);
+    setCameraError(false);
+    setLastReport(null);
+    setLastRawFailed(null);
     setPendingData(null);
     setShowManual(false);
 
     const startCamera = async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('La API getUserMedia no está disponible en este navegador o contexto.');
+          throw new Error(
+            'La API getUserMedia no está disponible en este navegador o contexto.'
+          );
         }
 
         const constraints: MediaStreamConstraints = {
@@ -122,11 +156,12 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
         setStatus('scanning');
 
-        // Check if native BarcodeDetector API is supported
         const hasNativeBarcode =
           typeof window !== 'undefined' &&
           'BarcodeDetector' in (window as unknown as Record<string, unknown>);
-        let barcodeDetector: {detect: (image: ImageBitmapSource) => Promise<Array<{rawValue?: string}>>} | null = null;
+        let barcodeDetector: {
+          detect: (image: ImageBitmapSource) => Promise<Array<{rawValue?: string}>>;
+        } | null = null;
         if (hasNativeBarcode) {
           try {
             // @ts-expect-error BarcodeDetector constructor
@@ -136,38 +171,54 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
           }
         }
 
-        // Fallback canvas loop or native detector scan
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext('2d', {willReadFrequently: true});
 
         const scanLoop = async () => {
           if (!active || !streamRef.current) return;
-          const video = videoRef.current;
-          if (video && video.readyState === video.HAVE_ENOUGH_DATA && canvas && ctx) {
-            if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-              canvas.width = video.videoWidth || 640;
-              canvas.height = video.videoHeight || 480;
-            }
 
-            if (barcodeDetector && canvas.width > 0 && canvas.height > 0) {
-              try {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                const results = await barcodeDetector.detect(canvas);
-                if (results && results.length > 0 && results[0].rawValue) {
-                  handleDetectedString(results[0].rawValue);
-                  return;
+          if (!pausedRef.current) {
+            const video = videoRef.current;
+            if (video && video.readyState === video.HAVE_ENOUGH_DATA && canvas && ctx) {
+              if (
+                canvas.width !== video.videoWidth ||
+                canvas.height !== video.videoHeight
+              ) {
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+              }
+
+              if (barcodeDetector && canvas.width > 0 && canvas.height > 0) {
+                try {
+                  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                  const results = await barcodeDetector.detect(canvas);
+                  const rawValue = results?.[0]?.rawValue;
+                  if (rawValue) {
+                    const cooldown = lastRejectedRef.current;
+                    const isSameInCooldown =
+                      cooldown !== null &&
+                      cooldown.raw === rawValue &&
+                      Date.now() < cooldown.until;
+                    if (!isSameInCooldown) {
+                      handleDetectedString(rawValue);
+                    }
+                  }
+                } catch {
+                  // Ignore transient detector exceptions
                 }
-              } catch {
-                // Ignore transient detector exceptions
               }
             }
           }
-          animFrameRef.current = requestAnimationFrame(() => void scanLoop());
+
+          if (active && streamRef.current) {
+            animFrameRef.current = requestAnimationFrame(() => void scanLoop());
+          }
         };
 
         animFrameRef.current = requestAnimationFrame(() => void scanLoop());
       } catch (err) {
         if (!active) return;
+        setCameraError(true);
         setStatus('error');
         setErrorMessage(
           err instanceof Error
@@ -185,6 +236,19 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     };
   }, [open, stopCamera, handleDetectedString]);
 
+  const handleRetryScan = () => {
+    if (lastRawFailed) {
+      lastRejectedRef.current = {
+        raw: lastRawFailed,
+        until: Date.now() + 2500,
+      };
+    }
+    setErrorMessage(null);
+    setLastRawFailed(null);
+    pausedRef.current = false;
+    setStatus('scanning');
+  };
+
   const toggleTorch = async () => {
     if (!streamRef.current) return;
     try {
@@ -201,10 +265,16 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
+    lastRejectedRef.current = null;
     handleDetectedString(manualInput.trim());
   };
 
   if (!open) return null;
+
+  const failingChecks =
+    lastReport?.fieldChecks.filter(
+      (c) => c.status === 'invalid' || (c.required && c.status === 'missing')
+    ) ?? [];
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0D0C] text-[#E6ECE8] select-none">
@@ -248,7 +318,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
       </header>
 
       {/* Main Viewport */}
-      <div className="relative flex-1 overflow-hidden bg-black flex items-center justify-center">
+      <div className="relative flex-1 overflow-y-auto bg-black flex items-center justify-center">
         {/* Real camera video feed */}
         <video
           ref={videoRef}
@@ -258,14 +328,16 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
           className="absolute inset-0 h-full w-full object-cover"
         />
 
-        {/* Fallback pattern / gradient when camera is initializing or denied */}
-        {status === 'requesting-permission' || status === 'error' ? (
+        {/* Backdrop dim when camera is initializing or showing error/confirmation */}
+        {status === 'requesting-permission' || cameraError ? (
           <div className="absolute inset-0 bg-[#0B0D0C]" />
+        ) : status === 'error' || status === 'confirmed' ? (
+          <div className="absolute inset-0 bg-[#0B0D0C]/75 backdrop-blur-xs" />
         ) : null}
 
         {/* Animated QR Viewfinder Box */}
-        <div className="relative z-10 flex flex-col items-center justify-center p-6 text-center">
-          <div className="relative h-64 w-64 rounded-2xl border-2 border-[#22C55E]/40 p-4 shadow-[0_0_50px_rgba(34,197,94,0.15)]">
+        <div className="relative z-10 flex w-full max-w-md flex-col items-center justify-center p-5 text-center">
+          <div className="relative h-56 w-56 sm:h-64 sm:w-64 rounded-2xl border-2 border-[#22C55E]/40 p-4 shadow-[0_0_50px_rgba(34,197,94,0.15)]">
             {/* Corner reticles */}
             <div className="absolute -top-1 -left-1 h-8 w-8 rounded-tl-xl border-t-4 border-l-4 border-[#22C55E]" />
             <div className="absolute -top-1 -right-1 h-8 w-8 rounded-tr-xl border-t-4 border-r-4 border-[#22C55E]" />
@@ -285,20 +357,28 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
                 </div>
               ) : status === 'scanning' ? (
                 <div className="space-y-1">
-                  <Camera className="mx-auto h-8 w-8 text-[#4ADE80]/70 animate-pulse" />
-                  <p className="text-[11px] text-[#A7B5AC]">Apunta al código QR de LOOPA 2.1</p>
+                  <Camera className="mx-auto h-8 w-8 text-[#4ADE80]/70" />
+                  <p className="text-[11px] text-[#A7B5AC]">
+                    Apunta al código QR de LOOPA 2.1
+                  </p>
                 </div>
               ) : status === 'validating' ? (
                 <div className="space-y-2">
                   <Loader2 className="mx-auto h-8 w-8 animate-spin text-[#4ADE80]" />
-                  <p className="text-xs font-medium text-[#E6ECE8]">Validando sesión...</p>
+                  <p className="text-xs font-medium text-[#E6ECE8]">
+                    Validando invitación...
+                  </p>
                 </div>
-              ) : null}
+              ) : status === 'confirmed' ? (
+                <CheckCircle2 className="h-12 w-12 text-[#4ADE80]" />
+              ) : (
+                <AlertCircle className="h-10 w-10 text-[#F87171]" />
+              )}
             </div>
           </div>
 
           {/* Status banner */}
-          <div className="mt-6 max-w-sm rounded-xl border border-[#262D2A] bg-[#151917]/90 px-4 py-3 backdrop-blur-md">
+          <div className="mt-5 w-full rounded-xl border border-[#262D2A] bg-[#151917]/95 px-4 py-3.5 backdrop-blur-md">
             {status === 'requesting-permission' ? (
               <div className="flex items-center gap-2 text-xs text-[#93A198]">
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#4ADE80]" />
@@ -310,40 +390,109 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
                 <span>Buscando código QR en tiempo real...</span>
               </div>
             ) : status === 'error' ? (
-              <div className="space-y-2 text-left">
-                <div className="flex items-start gap-2 text-xs text-[#F87171]">
+              <div className="space-y-2.5 text-left">
+                <div className="flex items-start gap-2 text-xs font-medium text-[#F87171]">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{errorMessage ?? 'No se pudo leer el código QR.'}</span>
+                  <span>{errorMessage ?? 'No se pudo validar el código QR.'}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStatus('scanning');
-                    setErrorMessage(null);
-                  }}
-                  className="h-8 w-full rounded bg-[#22C55E]/20 text-xs font-medium text-[#4ADE80] hover:bg-[#22C55E]/30 transition-colors"
-                >
-                  Intentar de nuevo
-                </button>
+
+                {lastReport && !cameraError ? (
+                  <div className="rounded-md border border-[#222825] bg-[#101312] p-2.5 text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-[#93A198]">
+                      <span>Formato: {lastReport.detectedFormat}</span>
+                      <span className="tabular-nums">{lastReport.rawLength} car.</span>
+                    </div>
+                    {lastReport.foundKeys.length > 0 ? (
+                      <div className="font-mono text-[10px] text-[#A7B5AC] break-all">
+                        <span className="text-[#66736B]">Claves: </span>
+                        {lastReport.foundKeys.join(', ')}
+                      </div>
+                    ) : null}
+                    {failingChecks.length > 0 ? (
+                      <div className="text-[10px] text-[#FCD34D] leading-snug">
+                        {failingChecks[0].note}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-[#93A198] leading-snug">
+                        {lastReport.compatibilityHint}
+                      </div>
+                    )}
+                    <div className="rounded border border-[#1E2421] bg-[#0B0D0C] px-2 py-1 font-mono text-[10px] text-[#66736B] break-all max-h-14 overflow-y-auto select-text">
+                      {lastReport.sanitizedPreview}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex gap-2">
+                  {!cameraError ? (
+                    <button
+                      type="button"
+                      onClick={handleRetryScan}
+                      className="h-9 flex-1 rounded-md bg-[#22C55E]/20 text-xs font-medium text-[#4ADE80] hover:bg-[#22C55E]/30 transition-colors"
+                    >
+                      Seguir escaneando
+                    </button>
+                  ) : null}
+                  {lastReport && !cameraError && onOpenDiagnostics ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenDiagnostics();
+                      }}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-[#262D2A] bg-[#101312] px-3 text-xs font-medium text-[#E6ECE8] hover:border-[#353F3B] hover:bg-[#1B201E] transition-colors"
+                    >
+                      <Activity className="h-3.5 w-3.5 text-[#4ADE80]" />
+                      <span>Diagnóstico</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ) : status === 'confirmed' && pendingData ? (
               <div className="space-y-3 text-left">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#4ADE80]">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>¡Código QR válido detectado!</span>
+                  <span>Invitación QR válida detectada</span>
                 </div>
-                <div className="rounded border border-[#222825] bg-[#101312] p-2 text-[11px] space-y-1">
+                <div className="rounded-md border border-[#222825] bg-[#101312] p-2.5 text-[11px] space-y-1">
                   <div>
-                    <span className="text-[#66736B]">Dispositivo:</span>{' '}
+                    <span className="text-[#66736B]">Anfitrión:</span>{' '}
                     <strong className="text-[#E6ECE8]">{pendingData.deviceName}</strong>
+                    {pendingData.hostDeviceId ? (
+                      <span className="ml-1.5 font-mono text-[10px] text-[#66736B]">
+                        ({pendingData.hostDeviceId})
+                      </span>
+                    ) : null}
                   </div>
+                  {pendingData.sessionId ? (
+                    <div>
+                      <span className="text-[#66736B]">Sesión:</span>{' '}
+                      <span className="font-mono text-[#D6DFDA]">
+                        {pendingData.sessionId}
+                      </span>
+                    </div>
+                  ) : null}
                   <div>
-                    <span className="text-[#66736B]">Host:</span>{' '}
-                    <span className="font-mono text-[#D6DFDA]">{pendingData.host}:{pendingData.port}</span>
+                    <span className="text-[#66736B]">Token:</span>{' '}
+                    <span className="font-mono text-[#4ADE80]">
+                      {maskSecretToken(pendingData.sessionToken)}
+                    </span>
                   </div>
-                  <div>
-                    <span className="text-[#66736B]">Transporte:</span>{' '}
-                    <span className="font-mono uppercase text-[#4ADE80]">{pendingData.transport}</span>
+                  <div className="break-all">
+                    <span className="text-[#66736B]">Endpoint:</span>{' '}
+                    <span className="font-mono text-[#D6DFDA]">
+                      {pendingData.endpoint}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-[#93A198] pt-0.5">
+                    <span className="font-mono uppercase">
+                      {pendingData.transport} · v{pendingData.version}
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {pendingData.expiresAt
+                        ? `Expira: ${new Date(pendingData.expiresAt).toLocaleTimeString('es-ES')}`
+                        : 'Sin caducidad explícita'}
+                    </span>
                   </div>
                 </div>
                 <button
@@ -357,36 +506,38 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
                   className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-[#22C55E] text-xs font-semibold text-[#07110A] hover:bg-[#4ADE80] transition-colors"
                 >
                   <ShieldCheck className="h-4 w-4" />
-                  <span>Vincular y conectar dispositivo</span>
+                  <span>Confirmar y conectar al host</span>
                 </button>
               </div>
             ) : null}
           </div>
 
-          {/* Manual URI testing toggle for restricted environments */}
-          <div className="mt-4">
+          {/* Manual QR text input for inspection / fallback */}
+          <div className="mt-4 w-full">
             <button
               type="button"
               onClick={() => setShowManual((v) => !v)}
               className="text-[11px] text-[#93A198] hover:text-[#E6ECE8] underline transition-colors"
             >
-              {showManual ? 'Ocultar entrada manual' : '¿Problemas con la cámara? Simular escaneo manual'}
+              {showManual
+                ? 'Ocultar entrada manual'
+                : '¿Problemas con la cámara? Pegar contenido QR manualmente'}
             </button>
 
             {showManual ? (
-              <form onSubmit={handleManualSubmit} className="mt-3 flex gap-2 w-full max-w-sm">
+              <form onSubmit={handleManualSubmit} className="mt-3 flex gap-2 w-full">
                 <input
                   type="text"
                   value={manualInput}
                   onChange={(e) => setManualInput(e.target.value)}
-                  placeholder="loopa-companion://pair?h=192.168.1.50&p=9470&k=..."
-                  className="h-9 min-w-0 flex-1 rounded border border-[#262D2A] bg-[#101312] px-2.5 font-mono text-[11px] text-[#E6ECE8] focus:border-[#22C55E] focus:outline-none"
+                  placeholder='loopa-companion://pair?... o {"sessionToken":...}'
+                  className="h-9 min-w-0 flex-1 rounded-md border border-[#262D2A] bg-[#101312] px-2.5 font-mono text-[11px] text-[#E6ECE8] focus:border-[#22C55E] focus:outline-none select-text"
                 />
                 <button
                   type="submit"
-                  className="h-9 rounded bg-[#22C55E] px-3 text-xs font-semibold text-[#07110A]"
+                  className="h-9 shrink-0 rounded-md bg-[#22C55E] px-3 text-xs font-semibold text-[#07110A] hover:bg-[#4ADE80] transition-colors"
                 >
-                  Probar
+                  Validar
                 </button>
               </form>
             ) : null}

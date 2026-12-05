@@ -37,6 +37,8 @@ export type PairRequestMessage = MessageEnvelope<
   'session.pair.request',
   {
     sessionToken: string;
+    sessionId?: string;
+    hostDeviceId?: string;
     clientId: string;
     clientName: string;
   }
@@ -46,6 +48,7 @@ export type PairAckMessage = MessageEnvelope<
   'session.pair.ack',
   {
     accepted: boolean;
+    sessionId?: string;
     device?: BridgeDeviceInfo;
     authToken?: string;
     reason?: string;

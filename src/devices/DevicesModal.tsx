@@ -1,6 +1,8 @@
 import React, {useMemo, useState} from 'react';
 import {
+  Activity,
   AlertCircle,
+  CheckCircle2,
   Code2,
   Loader2,
   QrCode,
@@ -13,11 +15,12 @@ import {
 } from 'lucide-react';
 import {SelectControl, SwitchControl} from '../components';
 import {CONNECTION_STATUS_LABELS} from '../connection';
-import type {TransportKind} from '../protocol';
+import {maskSecretToken, type TransportKind} from '../protocol';
 import {useCompanion} from '../state';
 import {QRPairingCard} from './QRPairingCard';
 import {QRScannerModal} from './QRScannerModal';
-import type {DecodedPairingData} from './qrParser';
+import {SyncDiagnosticsModal} from './SyncDiagnosticsModal';
+import type {DecodedPairingData, QRDiagnosticReport} from './qrParser';
 
 interface DevicesModalProps {
   open: boolean;
@@ -35,6 +38,9 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
   );
   const [qrSeed, setQrSeed] = useState(0);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [lastScannedData, setLastScannedData] = useState<DecodedPairingData | null>(null);
+  const [lastScanReport, setLastScanReport] = useState<QRDiagnosticReport | null>(null);
   const [pairingNotice, setPairingNotice] = useState<string | null>(null);
 
   const pairingPayload = useMemo(() => {
@@ -48,6 +54,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
     remote.status === 'searching' ||
     remote.status === 'connecting' ||
     remote.status === 'reconnecting';
+  const isConnected = remote.status === 'connected';
 
   const handleTransportChange = (kind: TransportKind) => {
     bridge.setTransport(kind);
@@ -55,23 +62,42 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
     setEndpointDraft(updated);
   };
 
+  const handleScanAttempt = (
+    report: QRDiagnosticReport,
+    data: DecodedPairingData | null
+  ) => {
+    setLastScanReport(report);
+    setLastScannedData(data);
+  };
+
   const handleVerifiedSession = (data: DecodedPairingData) => {
-    setEndpointDraft(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
-    bridge.setTransport(data.transport);
-    bridge.setEndpointUrl(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
+    setLastScannedData(data);
+    setEndpointDraft(data.endpoint);
     setPairingNotice(
-      `¡Código QR verificado con éxito! Sesión ${data.sessionToken.slice(0, 8)}… con "${data.deviceName}". Iniciando conexión al host...`
+      `QR válido (${maskSecretToken(data.sessionToken)}). Intentando conexión y autenticación real con "${data.deviceName}" en ${data.endpoint}...`
     );
     setTab('connection');
 
-    // Automatically trigger connection attempt to the decoded host endpoint
-    void bridge.connect(`${data.transport === 'webrtc' ? 'wss' : 'ws'}://${data.host}:${data.port}/loopa-bridge`);
+    // Real authenticated handshake attempt (never sets connected until host sends pair.ack)
+    void bridge.connectWithPairing({
+      sessionToken: data.sessionToken,
+      sessionId: data.sessionId,
+      hostDeviceId: data.hostDeviceId,
+      deviceName: data.deviceName,
+      host: data.host,
+      port: data.port,
+      path: data.path,
+      endpoint: data.endpoint,
+      transport: data.transport,
+      version: data.version,
+      expiresAt: data.expiresAt,
+    });
 
     dispatch({
       type: 'SET_NOTICE',
       notice: {
-        id: `qr-match-${Date.now()}`,
-        message: `QR reconocido: vinculado con ${data.deviceName}`,
+        id: `qr-connect-${Date.now()}`,
+        message: `QR válido: conectando con ${data.deviceName}...`,
         tone: 'accent',
         timestamp: Date.now(),
       },
@@ -105,18 +131,35 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
               Estado: {CONNECTION_STATUS_LABELS[remote.status]} · Protocolo Companion Bridge v1.0
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar dispositivos"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[#93A198] hover:bg-[#212825] hover:text-[#E6ECE8]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen(true)}
+              title="Abrir diagnóstico de QR y sincronización"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#262D2A] bg-[#101312] px-2.5 text-[11px] font-medium text-[#D6DFDA] hover:border-[#353F3B] hover:bg-[#1B201E] transition-colors"
+            >
+              <Activity
+                className={`h-3.5 w-3.5 ${
+                  lastScanReport && !lastScanReport.valid
+                    ? 'text-[#F87171]'
+                    : 'text-[#4ADE80]'
+                }`}
+              />
+              <span className="hidden sm:inline">Diagnóstico</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar dispositivos"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-[#93A198] hover:bg-[#212825] hover:text-[#E6ECE8]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 border-b border-[#222825] bg-[#101312] px-4 py-2">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-[#222825] bg-[#101312] px-4 py-2">
           {(
             [
               {id: 'connection', label: 'Conexión', icon: Wifi},
@@ -153,10 +196,11 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
           {pairingNotice ? (
             <div className="flex items-start gap-2 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">
               <ScanLine className="h-4 w-4 shrink-0 mt-0.5" />
-              <div className="flex-1 min-w-0">{pairingNotice}</div>
+              <div className="flex-1 min-w-0 break-words">{pairingNotice}</div>
               <button
                 type="button"
                 onClick={() => setPairingNotice(null)}
+                aria-label="Ocultar aviso"
                 className="shrink-0 text-[#86EFAC]/70 hover:text-[#86EFAC]"
               >
                 <X className="h-3.5 w-3.5" />
@@ -172,14 +216,26 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                   <div className="flex items-center gap-2 text-xs font-semibold text-[#E6ECE8]">
                     {isBusy ? (
                       <Loader2 className="h-4 w-4 animate-spin text-[#4ADE80]" />
+                    ) : isConnected ? (
+                      <CheckCircle2 className="h-4 w-4 text-[#4ADE80]" />
                     ) : (
                       <Unplug className="h-4 w-4 text-[#93A198]" />
                     )}
                     <span>{CONNECTION_STATUS_LABELS[remote.status]}</span>
                   </div>
-                  <span className="font-mono text-[11px] text-[#66736B]">
-                    Modo DEMO activo
-                  </span>
+                  {isConnected ? (
+                    <button
+                      type="button"
+                      onClick={() => bridge.disconnect()}
+                      className="text-[11px] font-medium text-[#F87171] hover:underline"
+                    >
+                      Desconectar
+                    </button>
+                  ) : (
+                    <span className="font-mono text-[11px] text-[#66736B]">
+                      Modo DEMO activo
+                    </span>
+                  )}
                 </div>
 
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
@@ -192,15 +248,27 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                   <div>
                     <dt className="text-[11px] text-[#66736B]">Aplicación remota</dt>
                     <dd className="text-[#D6DFDA]">
-                      {remote.detectedAppName ?? 'No detectada (solo local)'}
+                      {remote.detectedAppName
+                        ? `${remote.detectedAppName} ${remote.detectedAppVersion ?? ''}`.trim()
+                        : 'No detectada (solo local)'}
                     </dd>
                   </div>
                 </dl>
 
                 {remote.lastError ? (
-                  <div className="mt-2 flex items-start gap-2 rounded-md border border-[#D97706]/35 bg-[#D97706]/10 p-2.5 text-[11px] leading-relaxed text-[#FCD34D]">
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                    <span>{remote.lastError}</span>
+                  <div className="mt-2 space-y-2 rounded-md border border-[#D97706]/35 bg-[#D97706]/10 p-2.5 text-[11px] leading-relaxed text-[#FCD34D]">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span className="break-words">{remote.lastError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDiagnosticsOpen(true)}
+                      className="inline-flex items-center gap-1 font-medium text-[#E6ECE8] underline hover:text-[#4ADE80]"
+                    >
+                      <Activity className="h-3 w-3" />
+                      <span>Ver diagnóstico detallado de sincronización</span>
+                    </button>
                   </div>
                 ) : null}
               </div>
@@ -235,10 +303,10 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                   </button>
                 </div>
 
-                <div className="rounded-md border border-dashed border-[#2B3330] px-3 py-5 text-center text-xs text-[#66736B]">
+                <div className="rounded-md border border-dashed border-[#2B3330] px-3 py-4 text-center text-xs text-[#66736B]">
                   {remote.status === 'searching'
-                    ? 'Escaneando servicios Companion Bridge...'
-                    : 'No hay dispositivos emparejados ni hosts LOOPA detectados.'}
+                    ? 'Comprobando servicios Companion Bridge...'
+                    : 'No hay dispositivos emparejados ni hosts LOOPA detectados. Usa Escanear QR o introduce la dirección real.'}
                 </div>
               </div>
 
@@ -264,7 +332,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                     htmlFor="bridge-endpoint-url"
                     className="block text-xs text-[#93A198]"
                   >
-                    Dirección del servidor puente
+                    Dirección real del servidor puente
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -275,16 +343,16 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                         setEndpointDraft(e.target.value);
                         bridge.setEndpointUrl(e.target.value);
                       }}
-                      placeholder="ws://192.168.1.24:9470/loopa-bridge"
+                      placeholder="wss://<ip-real-host>:9470/loopa-bridge"
                       className="h-10 min-w-0 flex-1 rounded-md border border-[#262D2A] bg-[#101312] px-2.5 font-mono text-xs text-[#E6ECE8] focus:border-[#22C55E] focus:outline-none"
                     />
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isBusy || !endpointDraft.trim()}
                       onClick={() => void bridge.connect(endpointDraft)}
                       className="h-10 shrink-0 rounded-md border border-[#262D2A] bg-[#1B201E] px-3.5 text-xs font-medium text-[#E6ECE8] hover:border-[#353F3B] hover:bg-[#212825] disabled:opacity-45 transition-colors whitespace-nowrap"
                     >
-                      {remote.status === 'connecting' ? 'Probando...' : 'Conectar'}
+                      {remote.status === 'connecting' ? 'Conectando...' : 'Conectar'}
                     </button>
                   </div>
                 </div>
@@ -300,15 +368,23 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                 />
               </div>
 
-              {/* Quick shortcut to open QR scanner directly */}
-              <div className="border-t border-[#222825] pt-4">
+              {/* Quick shortcuts to open QR scanner & diagnostics */}
+              <div className="flex flex-col sm:flex-row gap-2 border-t border-[#222825] pt-4">
                 <button
                   type="button"
                   onClick={() => setScannerOpen(true)}
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/15 text-xs font-semibold text-[#4ADE80] hover:bg-[#22C55E]/25 transition-colors"
+                  className="flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/15 text-xs font-semibold text-[#4ADE80] hover:bg-[#22C55E]/25 transition-colors"
                 >
                   <ScanLine className="h-4 w-4" />
-                  <span>Abrir lector de QR (Escanear cámara)</span>
+                  <span>Escanear QR (cámara)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiagnosticsOpen(true)}
+                  className="flex h-11 items-center justify-center gap-2 rounded-lg border border-[#262D2A] bg-[#101312] px-4 text-xs font-medium text-[#D6DFDA] hover:border-[#353F3B] hover:bg-[#1B201E] transition-colors"
+                >
+                  <Activity className="h-4 w-4 text-[#4ADE80]" />
+                  <span>Diagnóstico QR</span>
                 </button>
               </div>
             </>
@@ -326,7 +402,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-[#93A198]">
-                  Mensajes tipados generados por tus acciones DEMO (no enviados porque no hay puente activo).
+                  Mensajes tipados del protocolo (los tokens de autenticación se enmascaran automáticamente).
                 </p>
                 {protocolHistory.length > 0 ? (
                   <button
@@ -342,7 +418,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
 
               {protocolHistory.length === 0 ? (
                 <div className="rounded-md border border-dashed border-[#2B3330] p-6 text-center text-xs text-[#66736B]">
-                  Interactúa con cualquier panel (selecciona un objeto, edita Transform o cambia un modificador) para inspeccionar aquí el payload exacto del protocolo.
+                  Interactúa con cualquier panel o intenta una vinculación QR para inspeccionar aquí los mensajes del protocolo.
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -353,6 +429,7 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
                     >
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-mono font-medium text-[#4ADE80]">
+                          {rec.direction === 'inbound' ? '← ' : '→ '}
                           {rec.type}
                         </span>
                         <span className="font-mono text-[#66736B] tabular-nums">
@@ -375,6 +452,16 @@ export const DevicesModal: React.FC<DevicesModalProps> = ({open, onClose}) => {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onVerifiedSession={handleVerifiedSession}
+        onScanAttempt={handleScanAttempt}
+        onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+      />
+
+      <SyncDiagnosticsModal
+        open={diagnosticsOpen}
+        onClose={() => setDiagnosticsOpen(false)}
+        lastScannedData={lastScannedData}
+        lastScanReport={lastScanReport}
+        onOpenScanner={() => setScannerOpen(true)}
       />
     </div>
   );
